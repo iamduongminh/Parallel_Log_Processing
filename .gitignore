@@ -1,0 +1,24 @@
+# Dataset
+data/dataset/*
+!data/dataset/.gitkeep
+data/benchmark/*
+!data/benchmark/.gitkeep
+
+# Thư mục build và binary file C/C++
+build/
+*.o
+*.obj
+*.out
+*.exe
+
+# Môi trường Python & file tạm
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# File cấu hình cá nhân của IDE
+.vscode/
+.idea/
+*.swp
