@@ -1,10 +1,9 @@
-# Parallel Log Processing (MI4364 — Tính toán song song)
+# MI4364 — Tính toán song song
 
-Đồ án học phần **Tính toán song song (MI4364)**, Khoa Toán - Tin, Đại học Bách khoa Hà Nội (Học kỳ 2026.1).
+Bài tập lớn học phần **Tính toán song song**, Khoa Toán - Tin, Đại học Bách khoa Hà Nội.
 
-- **Chủ đề:** Phân tích và thống kê log hệ thống HDFS bằng OpenMP (Chủ đề 13) kèm bài thực hành chung A1 (Tích vô hướng hai vector).
-- **Giảng viên hướng dẫn:** TS. Vũ Thành Nam
-- **Nhóm thực hiện (Toán Tin 01 — K68):**
+- **Chủ đề:** Phân tích và thống kê log hệ thống HDFS bằng OpenMP kèm bài thực hành chung tính tích vô hướng hai vector.
+- **Nhóm thực hiện:**
   - Dương Quang Minh — `20237362`
   - Nguyễn Anh Văn — `20237404`
   - Nguyễn Văn Việt — `20237407`
