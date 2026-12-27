@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-27T20:41:33",
+  "timestamp": "2026-12-27T21:40:02",
   "os": "Windows-11-10.0.26300-SP0",
   "cpu_model": "AMD Ryzen 5 5600H with Radeon Graphics",
   "logical_processors": 12,
@@ -15,5 +15,6 @@
     6,
     12
   ],
+  "io_mode": "4 MB streaming fread",
   "cache_mode": "warm page cache (1 warmup run discarded per dataset)"
 }

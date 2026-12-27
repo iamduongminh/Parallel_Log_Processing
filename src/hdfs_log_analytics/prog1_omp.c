@@ -31,32 +31,6 @@ static void process_line(const char *cur, size_t len, int64_t base_sec, int64_t 
     }
 }
 
-static void process_mmap_slice(const char *data, int64_t range_start, int64_t range_end,
-                               int64_t my_start, int64_t my_end,
-                               int64_t base_sec, int64_t window_sec,
-                               BlockMap *bmap, WinMap *wmap, uint64_t event_cnt[EVENT_COUNT],
-                               uint64_t level_cnt[NUM_LEVELS], uint64_t comp_cnt[NUM_COMPS],
-                               uint64_t *total_lines) {
-    if (my_start >= my_end) return;
-    int64_t pos = my_start;
-    if (my_start > range_start && data[my_start - 1] != '\n') {
-        const char *nl = (const char *)memchr(data + my_start, '\n', (size_t)(range_end - my_start));
-        if (!nl) return;
-        pos = (int64_t)(nl - data) + 1;
-        if (pos >= my_end) return;
-    }
-    while (pos < my_end) {
-        const char *cur = data + pos;
-        const char *nl = (const char *)memchr(cur, '\n', (size_t)(range_end - pos));
-        size_t len = nl ? (size_t)(nl - cur) : (size_t)(range_end - pos);
-        int64_t next_pos = nl ? (pos + (int64_t)len + 1) : range_end;
-        if (len > 0 && cur[len - 1] == '\r') len--;
-        process_line(cur, len, base_sec, window_sec, bmap, wmap,
-                     event_cnt, level_cnt, comp_cnt, total_lines);
-        pos = next_pos;
-    }
-}
-
 static void process_stream_chunk(FILE *fp, char *buf, int64_t range_start, int64_t range_end,
                                  int64_t my_start, int64_t my_end,
                                  int64_t base_sec, int64_t window_sec,
@@ -104,13 +78,12 @@ static void process_stream_chunk(FILE *fp, char *buf, int64_t range_start, int64
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <log_file> [--threads T] [--method static|dynamic|guided] [--io stream|mmap] [--chunk-mb M] [--k K] [--window W] [--from TS] [--to TS] [--out-dir DIR] [--write-matrix] [--bench] [--label L]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <log_file> [--threads T] [--method static|dynamic|guided] [--chunk-mb M] [--k K] [--window W] [--from TS] [--to TS] [--out-dir DIR] [--write-matrix] [--bench] [--label L]\n", argv[0]);
         return 1;
     }
 
     const char *log_path = argv[1];
     const char *method = "static";
-    const char *io_mode = "stream";
     const char *out_dir = NULL;
     const char *label = "dataset";
     int num_threads = omp_get_max_threads();
@@ -124,7 +97,6 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc; ++i) {
         if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) num_threads = atoi(argv[++i]);
         else if (strcmp(argv[i], "--method") == 0 && i + 1 < argc) method = argv[++i];
-        else if (strcmp(argv[i], "--io") == 0 && i + 1 < argc) io_mode = argv[++i];
         else if (strcmp(argv[i], "--chunk-mb") == 0 && i + 1 < argc) chunk_mb = atoi(argv[++i]);
         else if (strcmp(argv[i], "--k") == 0 && i + 1 < argc) top_k = atoi(argv[++i]);
         else if (strcmp(argv[i], "--window") == 0 && i + 1 < argc) window_sec = strtoll(argv[++i], NULL, 10);
@@ -139,7 +111,6 @@ int main(int argc, char **argv) {
     if (chunk_mb < 1) chunk_mb = 1;
     if (top_k < 1) top_k = 10;
     if (window_sec < 1) window_sec = 3600;
-    int use_mmap = (strcmp(io_mode, "mmap") == 0);
     int sched_mode = 0;
     if (strcmp(method, "dynamic") == 0) sched_mode = 1;
     else if (strcmp(method, "guided") == 0) sched_mode = 2;
@@ -160,17 +131,6 @@ int main(int argc, char **argv) {
     int64_t range_bytes = range_end - range_start;
     int64_t chunk_bytes = (int64_t)chunk_mb * 1024LL * 1024LL;
     int64_t num_chunks = range_bytes > 0 ? (range_bytes + chunk_bytes - 1) / chunk_bytes : 0;
-
-    MappedFile mf;
-    double mmap_ms = 0.0;
-    if (use_mmap) {
-        double m0 = now_sec();
-        if (mmap_open(log_path, &mf) != 0) {
-            perror("mmap_open");
-            return 1;
-        }
-        mmap_ms = (now_sec() - m0) * 1000.0;
-    }
 
     BlockMap *local_bmaps = (BlockMap *)calloc((size_t)num_threads, sizeof(BlockMap));
     WinMap *local_wmaps = (WinMap *)calloc((size_t)num_threads, sizeof(WinMap));
@@ -202,27 +162,18 @@ int main(int argc, char **argv) {
         uint64_t *lc = &local_lines[tid];
         double *lio = &local_io[tid];
 
-        char *buf = NULL;
-        FILE *fp = NULL;
-        if (!use_mmap) {
-            buf = (char *)malloc(1 + (size_t)chunk_bytes + LINE_TAIL_GUARD + 1);
-            fp = fopen(log_path, "rb");
-        }
+        char *buf = (char *)malloc(1 + (size_t)chunk_bytes + LINE_TAIL_GUARD + 1);
+        FILE *fp = fopen(log_path, "rb");
 
-        if (use_mmap || (buf && fp)) {
+        if (buf && fp) {
             if (sched_mode == 0) {
                 int64_t s = range_start + (range_bytes * tid) / num_threads;
                 int64_t e = range_start + (range_bytes * (tid + 1)) / num_threads;
-                if (use_mmap) {
-                    process_mmap_slice(mf.data, range_start, range_end, s, e,
-                                       base_sec, window_sec, bm, wm, evc, lvlc, cmpc, lc);
-                } else {
-                    for (int64_t pos = s; pos < e; pos += chunk_bytes) {
-                        int64_t ce = pos + chunk_bytes;
-                        if (ce > e) ce = e;
-                        process_stream_chunk(fp, buf, range_start, range_end, pos, ce,
-                                             base_sec, window_sec, bm, wm, evc, lvlc, cmpc, lc, lio);
-                    }
+                for (int64_t pos = s; pos < e; pos += chunk_bytes) {
+                    int64_t ce = pos + chunk_bytes;
+                    if (ce > e) ce = e;
+                    process_stream_chunk(fp, buf, range_start, range_end, pos, ce,
+                                         base_sec, window_sec, bm, wm, evc, lvlc, cmpc, lc, lio);
                 }
             } else if (sched_mode == 1) {
                 #pragma omp for schedule(dynamic, 1)
@@ -230,13 +181,8 @@ int main(int argc, char **argv) {
                     int64_t s = range_start + c * chunk_bytes;
                     int64_t e = s + chunk_bytes;
                     if (e > range_end) e = range_end;
-                    if (use_mmap) {
-                        process_mmap_slice(mf.data, range_start, range_end, s, e,
-                                           base_sec, window_sec, bm, wm, evc, lvlc, cmpc, lc);
-                    } else {
-                        process_stream_chunk(fp, buf, range_start, range_end, s, e,
-                                             base_sec, window_sec, bm, wm, evc, lvlc, cmpc, lc, lio);
-                    }
+                    process_stream_chunk(fp, buf, range_start, range_end, s, e,
+                                         base_sec, window_sec, bm, wm, evc, lvlc, cmpc, lc, lio);
                 }
             } else {
                 #pragma omp for schedule(guided)
@@ -244,13 +190,8 @@ int main(int argc, char **argv) {
                     int64_t s = range_start + c * chunk_bytes;
                     int64_t e = s + chunk_bytes;
                     if (e > range_end) e = range_end;
-                    if (use_mmap) {
-                        process_mmap_slice(mf.data, range_start, range_end, s, e,
-                                           base_sec, window_sec, bm, wm, evc, lvlc, cmpc, lc);
-                    } else {
-                        process_stream_chunk(fp, buf, range_start, range_end, s, e,
-                                             base_sec, window_sec, bm, wm, evc, lvlc, cmpc, lc, lio);
-                    }
+                    process_stream_chunk(fp, buf, range_start, range_end, s, e,
+                                         base_sec, window_sec, bm, wm, evc, lvlc, cmpc, lc, lio);
                 }
             }
         }
@@ -259,8 +200,6 @@ int main(int argc, char **argv) {
         free(buf);
     }
     double t_par = now_sec() - t_par0;
-
-    if (use_mmap) mmap_close(&mf);
 
     double t_m0 = now_sec();
     BlockMap global_bmap;
@@ -305,15 +244,9 @@ int main(int argc, char **argv) {
     double t_topk_ms = (now_sec() - t_k0) * 1000.0;
     double t_total_ms = (now_sec() - t_all0) * 1000.0;
 
-    double t_io_ms, t_comp_ms;
-    if (use_mmap) {
-        t_io_ms = mmap_ms + seek_ms;
-        t_comp_ms = t_par * 1000.0;
-    } else {
-        double io_part = (max_io < t_par) ? max_io : t_par;
-        t_io_ms = io_part * 1000.0 + seek_ms;
-        t_comp_ms = (t_par - io_part) * 1000.0;
-    }
+    double io_part = (max_io < t_par) ? max_io : t_par;
+    double t_io_ms = io_part * 1000.0 + seek_ms;
+    double t_comp_ms = (t_par - io_part) * 1000.0;
 
     if (out_dir) {
         AnalysisSummary sum;
@@ -340,13 +273,13 @@ int main(int argc, char **argv) {
     }
 
     if (bench) {
-        printf("%s,%s,%s,%d,%lld,%llu,%zu,%.3f,%.3f,%.3f,%.3f,%.3f\n",
-               label, method, io_mode, num_threads, (long long)range_bytes,
+        printf("%s,%s,%d,%lld,%llu,%zu,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+               label, method, num_threads, (long long)range_bytes,
                (unsigned long long)total_lines, global_bmap.size,
                t_io_ms, t_comp_ms, t_merge_ms, t_topk_ms, t_total_ms);
     } else {
-        printf("Mode: %s | IO: %s | Threads: %d | Bytes: %lld | Lines: %llu | Blocks: %zu | Windows: %zu\n",
-               method, io_mode, num_threads, (long long)range_bytes,
+        printf("Mode: %s | Threads: %d | Bytes: %lld | Lines: %llu | Blocks: %zu | Windows: %zu\n",
+               method, num_threads, (long long)range_bytes,
                (unsigned long long)total_lines, global_bmap.size, nwins);
         printf("Time(ms): io=%.3f compute=%.3f merge=%.3f topk=%.3f total=%.3f\n",
                t_io_ms, t_comp_ms, t_merge_ms, t_topk_ms, t_total_ms);

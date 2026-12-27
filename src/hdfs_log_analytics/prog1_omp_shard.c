@@ -147,12 +147,11 @@ static void shard_process_line(ShardCtx *ctx, const char *cur, size_t len) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <log_file> [--threads T] [--io stream|mmap] [--chunk-mb M] [--local-cap C] [--shards P] [--k K] [--window W] [--from TS] [--to TS] [--out-dir DIR] [--write-matrix] [--bench] [--label L]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <log_file> [--threads T] [--chunk-mb M] [--local-cap C] [--shards P] [--k K] [--window W] [--from TS] [--to TS] [--out-dir DIR] [--write-matrix] [--bench] [--label L]\n", argv[0]);
         return 1;
     }
 
     const char *log_path = argv[1];
-    const char *io_mode = "stream";
     const char *out_dir = NULL;
     const char *label = "dataset";
     int num_threads = omp_get_max_threads();
@@ -167,7 +166,6 @@ int main(int argc, char **argv) {
 
     for (int i = 2; i < argc; ++i) {
         if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) num_threads = atoi(argv[++i]);
-        else if (strcmp(argv[i], "--io") == 0 && i + 1 < argc) io_mode = argv[++i];
         else if (strcmp(argv[i], "--chunk-mb") == 0 && i + 1 < argc) chunk_mb = atoi(argv[++i]);
         else if (strcmp(argv[i], "--local-cap") == 0 && i + 1 < argc) local_cap = (size_t)strtoull(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--shards") == 0 && i + 1 < argc) num_shards = atoi(argv[++i]);
@@ -186,7 +184,6 @@ int main(int argc, char **argv) {
     if (window_sec < 1) window_sec = 3600;
     local_cap = round_up_pow2(local_cap, 256);
     num_shards = (int)round_up_pow2((size_t)(num_shards < 1 ? 1 : num_shards), 1);
-    int use_mmap = (strcmp(io_mode, "mmap") == 0);
 
     int64_t file_size = get_file_size(log_path);
     if (file_size < 0) {
@@ -203,17 +200,6 @@ int main(int argc, char **argv) {
 
     int64_t range_bytes = range_end - range_start;
     int64_t chunk_bytes = (int64_t)chunk_mb * 1024LL * 1024LL;
-
-    MappedFile mf;
-    double mmap_ms = 0.0;
-    if (use_mmap) {
-        double m0 = now_sec();
-        if (mmap_open(log_path, &mf) != 0) {
-            perror("mmap_open");
-            return 1;
-        }
-        mmap_ms = (now_sec() - m0) * 1000.0;
-    }
 
     Shard *shards = (Shard *)calloc((size_t)num_shards, sizeof(Shard));
     WinMap *local_wmaps = (WinMap *)calloc((size_t)num_threads, sizeof(WinMap));
@@ -248,13 +234,13 @@ int main(int argc, char **argv) {
         int *soff = (int *)malloc((size_t)num_shards * sizeof(int));
         int *scur = (int *)malloc((size_t)num_shards * sizeof(int));
         size_t *pidx = (size_t *)malloc(local_cap * sizeof(size_t));
-        char *buf = use_mmap ? NULL : (char *)malloc(1 + (size_t)chunk_bytes + LINE_TAIL_GUARD + 1);
-        FILE *fp = use_mmap ? NULL : fopen(log_path, "rb");
+        char *buf = (char *)malloc(1 + (size_t)chunk_bytes + LINE_TAIL_GUARD + 1);
+        FILE *fp = fopen(log_path, "rb");
 
         double l_flush = 0.0, l_wait = 0.0;
         uint64_t l_flushes = 0, l_flushed = 0;
 
-        if (!ok || !scnt || !soff || !scur || !pidx || (!use_mmap && (!buf || !fp))) {
+        if (!ok || !scnt || !soff || !scur || !pidx || !buf || !fp) {
             #pragma omp atomic write
             fatal_error = 1;
         } else {
@@ -267,59 +253,40 @@ int main(int argc, char **argv) {
 
             int64_t s = range_start + (range_bytes * tid) / num_threads;
             int64_t e = range_start + (range_bytes * (tid + 1)) / num_threads;
-            if (use_mmap) {
-                if (s < e) {
-                    int64_t pos = s;
-                    if (s > range_start && mf.data[s - 1] != '\n') {
-                        const char *nl = (const char *)memchr(mf.data + s, '\n', (size_t)(range_end - s));
-                        pos = nl ? ((int64_t)(nl - mf.data) + 1) : e;
+            for (int64_t cs = s; cs < e && !ctx.error; cs += chunk_bytes) {
+                int64_t ce = cs + chunk_bytes;
+                if (ce > e) ce = e;
+                int64_t lead = (cs > range_start) ? 1 : 0;
+                int64_t read_off = cs - lead;
+                int64_t read_len = lead + (ce - cs) + LINE_TAIL_GUARD;
+                if (read_off + read_len > range_end) read_len = range_end - read_off;
+
+                double io0 = now_sec();
+                file_seek64(fp, read_off, SEEK_SET);
+                size_t got = fread(buf, 1, (size_t)read_len, fp);
+                local_io[tid] += now_sec() - io0;
+                if (got == 0) continue;
+
+                size_t chunk_span = (size_t)lead + (size_t)(ce - cs);
+                if (chunk_span > got) chunk_span = got;
+                size_t pos = 0;
+                if (lead) {
+                    if (buf[0] == '\n') pos = 1;
+                    else {
+                        const char *nl = (const char *)memchr(buf + 1, '\n', got - 1);
+                        if (!nl) continue;
+                        pos = (size_t)(nl - buf) + 1;
                     }
-                    while (pos < e && !ctx.error) {
-                        const char *cur = mf.data + pos;
-                        const char *nl = (const char *)memchr(cur, '\n', (size_t)(range_end - pos));
-                        size_t len = nl ? (size_t)(nl - cur) : (size_t)(range_end - pos);
-                        int64_t next_pos = nl ? (pos + (int64_t)len + 1) : range_end;
-                        if (len > 0 && cur[len - 1] == '\r') len--;
-                        shard_process_line(&ctx, cur, len);
-                        pos = next_pos;
-                    }
+                    if (pos >= chunk_span) continue;
                 }
-            } else {
-                for (int64_t cs = s; cs < e && !ctx.error; cs += chunk_bytes) {
-                    int64_t ce = cs + chunk_bytes;
-                    if (ce > e) ce = e;
-                    int64_t lead = (cs > range_start) ? 1 : 0;
-                    int64_t read_off = cs - lead;
-                    int64_t read_len = lead + (ce - cs) + LINE_TAIL_GUARD;
-                    if (read_off + read_len > range_end) read_len = range_end - read_off;
-
-                    double io0 = now_sec();
-                    file_seek64(fp, read_off, SEEK_SET);
-                    size_t got = fread(buf, 1, (size_t)read_len, fp);
-                    local_io[tid] += now_sec() - io0;
-                    if (got == 0) continue;
-
-                    size_t chunk_span = (size_t)lead + (size_t)(ce - cs);
-                    if (chunk_span > got) chunk_span = got;
-                    size_t pos = 0;
-                    if (lead) {
-                        if (buf[0] == '\n') pos = 1;
-                        else {
-                            const char *nl = (const char *)memchr(buf + 1, '\n', got - 1);
-                            if (!nl) continue;
-                            pos = (size_t)(nl - buf) + 1;
-                        }
-                        if (pos >= chunk_span) continue;
-                    }
-                    while (pos < chunk_span && pos < got && !ctx.error) {
-                        const char *cur = buf + pos;
-                        const char *nl = (const char *)memchr(cur, '\n', got - pos);
-                        size_t len = nl ? (size_t)(nl - cur) : (got - pos);
-                        size_t next_pos = nl ? (pos + len + 1) : got;
-                        if (len > 0 && cur[len - 1] == '\r') len--;
-                        shard_process_line(&ctx, cur, len);
-                        pos = next_pos;
-                    }
+                while (pos < chunk_span && pos < got && !ctx.error) {
+                    const char *cur = buf + pos;
+                    const char *nl = (const char *)memchr(cur, '\n', got - pos);
+                    size_t len = nl ? (size_t)(nl - cur) : (got - pos);
+                    size_t next_pos = nl ? (pos + len + 1) : got;
+                    if (len > 0 && cur[len - 1] == '\r') len--;
+                    shard_process_line(&ctx, cur, len);
+                    pos = next_pos;
                 }
             }
 
@@ -354,7 +321,6 @@ int main(int argc, char **argv) {
         }
     }
     double t_par = now_sec() - t_par0;
-    if (use_mmap) mmap_close(&mf);
     if (fatal_error) {
         fprintf(stderr, "Shard execution failed\n");
         return 1;
@@ -402,15 +368,9 @@ int main(int argc, char **argv) {
     double t_topk_ms = (now_sec() - t_k0) * 1000.0;
     double t_total_ms = (now_sec() - t_all0) * 1000.0;
 
-    double t_io_ms, t_comp_ms;
-    if (use_mmap) {
-        t_io_ms = mmap_ms + seek_ms;
-        t_comp_ms = t_par * 1000.0;
-    } else {
-        double io_part = (max_io < t_par) ? max_io : t_par;
-        t_io_ms = io_part * 1000.0 + seek_ms;
-        t_comp_ms = (t_par - io_part) * 1000.0;
-    }
+    double io_part = (max_io < t_par) ? max_io : t_par;
+    double t_io_ms = io_part * 1000.0 + seek_ms;
+    double t_comp_ms = (t_par - io_part) * 1000.0;
 
     if (out_dir) {
         AnalysisSummary sum;
@@ -437,13 +397,13 @@ int main(int argc, char **argv) {
     }
 
     if (bench) {
-        printf("%s,sharded,%s,%d,%lld,%llu,%zu,%.3f,%.3f,%.3f,%.3f,%.3f\n",
-               label, io_mode, num_threads, (long long)range_bytes,
+        printf("%s,sharded,%d,%lld,%llu,%zu,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+               label, num_threads, (long long)range_bytes,
                (unsigned long long)total_lines, total_distinct,
                t_io_ms, t_comp_ms, t_merge_ms, t_topk_ms, t_total_ms);
     } else {
-        printf("Mode: sharded | IO: %s | Threads: %d | Shards: %d | LocalCap: %zu | Flushes: %llu (%llu entries, %.1f ms max, %.1f ms lock)\n",
-               io_mode, num_threads, num_shards, local_cap,
+        printf("Mode: sharded | Threads: %d | Shards: %d | LocalCap: %zu | Flushes: %llu (%llu entries, %.1f ms max, %.1f ms lock)\n",
+               num_threads, num_shards, local_cap,
                (unsigned long long)total_flushes, (unsigned long long)total_flushed_entries,
                max_flush * 1000.0, max_lock_wait * 1000.0);
         printf("Bytes: %lld | Lines: %llu | Blocks: %zu | Windows: %zu\n",

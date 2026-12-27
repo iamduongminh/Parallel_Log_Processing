@@ -101,34 +101,97 @@
 ### 2. Nguyễn Anh Văn (`20237404`)
 
 #### 2.1
-- **Thời gian:** *(điền ngày)*
+- **Thời gian:** 17/12/2026 -- 21/12/2026
 - **Người sử dụng:** Nguyễn Anh Văn
-- **Công cụ/mô hình:** *(điền công cụ/mô hình)*
-- **Mục đích:** *(nêu bối cảnh, vấn đề gặp phải và điều cần giải quyết)*
+- **Công cụ/mô hình:** Antigravity (Gemini)
+- **Mục đích:** Định hướng kiến trúc xử lý log HDFS cho Chủ đề 13, xác định cách tách pha truy vấn, cơ chế chia dữ liệu đa luồng, quản lý số luồng OpenMP và đánh giá độ khó bài toán trước khi cài đặt.
 - **Prompt hoặc tóm tắt prompt:**
-  - *(ý 1)*
-  - *(ý 2)*
-  - *(ý 3)*
-- **Kết quả:** *(tóm tắt kết quả nắm được hoặc thu được)*
-- **Phần đã sử dụng:** *(nêu phần được đưa vào tài liệu/mã nguồn/thực nghiệm)*
-- **Chỉnh sửa của nhóm:** *(nêu phần đã tự điều chỉnh hoặc chọn lọc lại)*
-- **Kiểm chứng:** *(nêu cách chạy thử, đối chiếu hoặc kiểm tra kết quả)*
-- **Commit/issue liên quan:** *(điền mã commit nếu có, hoặc ghi Không)*
+  - Phân tích việc truy vấn cửa sổ thời gian lần 1 có nên thực thi giống lần 2 không và có nên tổ chức index, partition cho log hệ thống.
+  - So sánh việc chia chunk trong RAM/byte offset với đọc từng dòng lần lượt khi chạy đa luồng, cũng như lý do cần bảng đếm cục bộ (`local_map`) cho từng luồng.
+  - Làm rõ giới hạn khi tạo 100 luồng phần mềm trên máy 12 luồng và cách OpenMP kết hợp `schedule(dynamic)` để cân bằng tải.
+  - Đánh giá độ khó của bài toán khớp 29 sự kiện và đếm theo `blk_id` so với các bài toán mở rộng hơn (vòng đời block, shuffle, Top-K chuỗi).
+- **Kết quả:** Chốt được kiến trúc tách pha xử lý và truy vấn, cơ chế chia chunk + `local_map` không khóa và cách điều phối `schedule(dynamic)` với số luồng khớp phần cứng.
+- **Phần đã sử dụng:** Các quyết định thiết kế chia chunk, bảng đếm cục bộ và định hướng bài toán đưa vào `Spec.md`.
+- **Chỉnh sửa của nhóm:** Nhóm tự chốt phạm vi thực hiện gồm Chương trình 1 (đếm `blk_id × E1..E29`, Top-K) và Chương trình 2 (thống kê theo `time_width`).
+- **Kiểm chứng:** Đối chiếu lại với yêu cầu trong `docs/ttss_20261.md` và định dạng thực tế của `data/sample/HDFS_sample.log`.
+- **Commit/issue liên quan:** Không (thực hiện cục bộ).
 
 #### 2.2
-- **Thời gian:** *(điền ngày)*
+- **Thời gian:** 17/12/2026
 - **Người sử dụng:** Nguyễn Anh Văn
-- **Công cụ/mô hình:** *(điền công cụ/mô hình)*
-- **Mục đích:** *(nêu bối cảnh, vấn đề gặp phải và điều cần giải quyết)*
+- **Công cụ/mô hình:** Antigravity (Gemini)
+- **Mục đích:** Xây dựng nguyên mẫu C tuần tự đầu tiên để kiểm chứng tốc độ nạp tệp log lên RAM và độ chính xác khi khớp 29 mẫu sự kiện của `HDFS_v1`.
 - **Prompt hoặc tóm tắt prompt:**
-  - *(ý 1)*
-  - *(ý 2)*
-  - *(ý 3)*
-- **Kết quả:** *(tóm tắt kết quả nắm được hoặc thu được)*
-- **Phần đã sử dụng:** *(nêu phần được đưa vào tài liệu/mã nguồn/thực nghiệm)*
-- **Chỉnh sửa của nhóm:** *(nêu phần đã tự điều chỉnh hoặc chọn lọc lại)*
-- **Kiểm chứng:** *(nêu cách chạy thử, đối chiếu hoặc kiểm tra kết quả)*
-- **Commit/issue liên quan:** *(điền mã commit nếu có, hoặc ghi Không)*
+  - Yêu cầu viết chương trình C tuần tự vào thư mục `prototype/`, đọc `HDFS_sample.log` lên RAM và phân loại theo 29 sự kiện chuẩn.
+  - Hỏi lệnh biên dịch và chạy in kết quả thống kê Top-K trên PowerShell.
+- **Kết quả:** Hoàn thiện và chạy thành công `prototype/seq_hdfs_classify.c`, khớp chính xác 2.000/2.000 dòng mẫu (`Unknown = 0`).
+- **Phần đã sử dụng:** Logic tách phần nội dung log (`extract_content`) và khớp 29 sự kiện `E1..E29` không dùng regex.
+- **Chỉnh sửa của nhóm:** Tách phần xử lý dùng chung sang `hdfs_common.h` khi chuyển vào `Van_prototype/`.
+- **Kiểm chứng:** Biên dịch với `gcc -O2 -Wall -Wextra` không cảnh báo và chạy kiểm tra trên `data/sample/HDFS_sample.log`.
+- **Commit/issue liên quan:** Không (thực hiện cục bộ).
+
+#### 2.3
+- **Thời gian:** 22/12/2026
+- **Người sử dụng:** Nguyễn Anh Văn
+- **Công cụ/mô hình:** Antigravity (Gemini)
+- **Mục đích:** Cài đặt đầy đủ Chương trình 1 (tuần tự, song song OpenMP) và Chương trình 2 (cửa sổ thời gian) theo `Spec.md`, kiểm thử ma trận benchmark và sửa lỗi biên dịch/biên chunk.
+- **Prompt hoặc tóm tắt prompt:**
+  - Yêu cầu viết mã nguồn vào `Van_prototype/` theo mô tả trong `Spec.md` (`hdfs_common.h`, `prog1_seq.c`, `prog1_omp.c`, `prog2_timewindow.c`, `Makefile`).
+  - Yêu cầu chạy benchmark trên `500MB`, `1GB` và `FULL` (`HDFS.log`) kèm các chỉ số Speedup, Efficiency và Cost.
+  - Trao đổi về mô hình tổng quát `Partition – Clause – Key – Ops` liên hệ với cách ước lượng cardinality và dựng DAG trong Spark.
+  - Hỏi nguyên nhân lỗi linker `crtexewin` khi biên dịch `Vector_dot/dot_product.c`.
+- **Kết quả:** Hoàn thiện bộ chương trình chính, phát hiện và sửa được lỗi bỏ sót 2 dòng ở biên chunk 4 MB (`11.175.627` vs `11.175.629`) bằng kỹ thuật đọc lùi 1 byte kiểm tra `\n`.
+- **Phần đã sử dụng:** Toàn bộ các tệp `hdfs_common.h`, `prog1_seq.c`, `prog1_omp.c`, `prog2_timewindow.c`, `Makefile` và bảng kết quả kiểm chứng.
+- **Chỉnh sửa của nhóm:** Nhóm bổ sung thêm phiên bản `prog1_omp_shard.c` (bảng cục bộ có trần + 64 shard toàn cục) và rà soát lại nhánh Git trước khi commit.
+- **Kiểm chứng:** Đối chiếu đầu ra `SEQ`, `OMP` và `prog2_timewindow` trên toàn bộ `HDFS.log` (~1,5 GB): khớp 100% `11.175.629` dòng, `575.061` `blk_id` và `39` cửa sổ giờ.
+- **Commit/issue liên quan:** `e030948` (nhánh `Van_Prototype`).
+
+#### 2.4
+- **Thời gian:** 23/12/2026
+- **Người sử dụng:** Nguyễn Anh Văn
+- **Công cụ/mô hình:** Antigravity (Gemini)
+- **Mục đích:** Kiểm tra nghi ngờ `1GB` chạy nhanh hơn `500MB` ở lượt đo đầu tiên do nhiễu hệ thống/cache và làm rõ bản chất thời gian `T_io` đang đo qua OS Page Cache.
+- **Prompt hoặc tóm tắt prompt:**
+  - Yêu cầu chạy lại benchmark cô lập riêng trên `1GB`, sau đó chạy tiếp trên `500MB` và `FULL` (~1,5 GB).
+  - Hỏi ý nghĩa cảnh báo `LF will be replaced by CRLF` khi dùng Git trên Windows.
+  - Làm rõ `T_io` của `fread()` đang đo đường đi từ đĩa lên page cache hay chỉ đọc từ warm page cache trong RAM.
+- **Kết quả:** Xác nhận bất thường ban đầu do tải nền ở lượt `500MB`; số liệu chạy lại ổn định tuyến tính (`2,24 s → 4,93 s → 6,59 s`) và chỉ ra nút thắt Amdahl ở `T_write` CSV cùng trạng thái warm page cache.
+- **Phần đã sử dụng:** Các tệp số liệu `summary_1gb_only.csv`, `summary_500_full.csv` và ghi chú điều kiện thực nghiệm cho báo cáo.
+- **Chỉnh sửa của nhóm:** Lựa chọn bộ số liệu sạch sau khi vá lỗi biên chunk và bổ sung giải thích trung thực về cache của hệ điều hành.
+- **Kiểm chứng:** Mỗi cấu hình chạy lặp 5 lần và tự động đối chiếu số dòng khớp, số `blk_id` với bản tuần tự.
+- **Commit/issue liên quan:** `e030948` (nhánh `Van_Prototype`).
+
+#### 2.5
+- **Thời gian:** 23/12/2026 -- 26/12/2026
+- **Người sử dụng:** Nguyễn Anh Văn
+- **Công cụ/mô hình:** Antigravity (Gemini)
+- **Mục đích:** Khảo sát và xây dựng bản đếm tuần tự cho bộ dữ liệu lớn `HDFS_v2` (51 tệp, `28,60 GiB`) khi chưa biết trước số lượng `blk_id`, khoảng thời gian lẫn số lượng `EventType`, đồng thời tối ưu bước Top-K bằng Min-Heap.
+- **Prompt hoặc tóm tắt prompt:**
+  - Hỏi cách xử lý 16--28 GB log nhiều tệp khi giới hạn RAM 1--2 GB, chưa biết trước `blk_id` và `range time`.
+  - Yêu cầu viết chương trình khảo sát `EventType`, bỏ `LEVEL`/`Component`, loại UUID/`DS-`/`CID-`/`0x<hex>` để giữ lại khung `msg_skeleton` chính.
+  - Yêu cầu đếm `blk_id` phân biệt trên 5 tệp, viết bản tuần tự đếm đồng thời `EventType` và `blk_id` bằng cấu trúc thưa `PairMap`.
+  - Yêu cầu thay `qsort` ở bước Top-K bằng Min-Heap kích thước `K` và chạy lại trên toàn bộ 28,60 GiB.
+- **Kết quả:** Xử lý trọn 51 tệp (`28,60 GiB`, `125.031.545` dòng, `2.460.805` `blk_id`, `355` event type, `20.538.887` cặp) chỉ tốn `832,2 MiB` RAM; Min-Heap `K = 20` giảm bộ nhớ phụ xuống `320 bytes` và hoàn tất trong `0,0255 s`.
+- **Phần đã sử dụng:** Các tệp thử nghiệm `hdfs_v2_profile.c`, `hdfs_v2_count_blk.c`, `hdfs_v2_seq_count.c` và CSV thống kê `v2_all_events.csv`, `v2_all_blocks.csv`.
+- **Chỉnh sửa của nhóm:** Nhóm chủ động định hướng bỏ `LEVEL`/`Component`, lọc UUID để thu gọn event type và chuyển thuật toán Top-K sang Min-Heap.
+- **Kiểm chứng:** Biên dịch `-O2 -Wall -Wextra` không cảnh báo và đối chiếu Top-20 `blk_id` giữa bản `qsort` và bản Min-Heap khớp 100%.
+- **Commit/issue liên quan:** Không (thực hiện cục bộ).
+
+#### 2.6
+- **Thời gian:** 26/12/2026 -- 27/12/2026
+- **Người sử dụng:** Nguyễn Anh Văn
+- **Công cụ/mô hình:** Antigravity (Gemini)
+- **Mục đích:** Rà soát sâu từng dòng mã nguồn để chuẩn bị bảo vệ, so sánh cơ chế `omp` vs `omp_shard`, làm rõ đường đi I/O `fread()` so với `mmap()` và hợp nhất các script benchmark Python thành một công cụ dòng lệnh duy nhất.
+- **Prompt hoặc tóm tắt prompt:**
+  - Hỏi chi tiết từng nhóm hàm trong `hdfs_common.h` (`#ifdef _WIN32`, `file_seek64`, `off_t`, `contains_n`, `memcmp`, `static inline`, `parse_timestamp`, `packed_ts_to_sec`, `BlockMap`, `block_map_grow`, Min-Heap) và yêu cầu comment từng dòng `prog1_seq.c`.
+  - Làm rõ cơ chế `critical(chunk_alloc)`, căn ranh giới `\n`, `flush_local_to_shards`, `packed_indices`, `omp_set_lock` / `omp_test_lock` và cách kiểm soát RAM theo luồng.
+  - Thử nghiệm 3 biến thể `HDFS_v2` (`v2_common.h`, `v2_seq.c`, `v2_omp_global.c`, `v2_omp_shard.c`) và gộp `run_bench_1gb.py`, `run_bench_500_full.py` cùng `run_benchmark.py` thành 1 script CLI duy nhất.
+  - Phân tích cơ chế copy dữ liệu của `fread()` khối 4 MB (cold-cache vs warm-cache, bypass buffer `FILE*`) so với `mmap()` / `MapViewOfFile()`.
+- **Kết quả:** Nắm rõ cơ chế nội tại của toàn bộ mã nguồn, kiểm chứng khớp 100% cả 3 chế độ `HDFS_v2` trên 2 tệp đầu tiên (`SHARD` nhanh hơn và tốn ít RAM hơn 4,2× so với `GLOBAL`) và hợp nhất thành công script CLI `run_benchmark.py`.
+- **Phần đã sử dụng:** Script `Van_prototype/run_benchmark.py`, các tệp `v2_common.h`, `v2_seq.c`, `v2_omp_global.c`, `v2_omp_shard.c` và nội dung giải thích kỹ thuật cho phần báo cáo.
+- **Chỉnh sửa của nhóm:** Nhóm tự rà soát kiến thức, xóa 2 script benchmark cũ dư thừa và dừng lượt chạy 28,6 GiB bị chậm ở cấu hình `V2_OMP_GLOBAL P=8`.
+- **Kiểm chứng:** Kiểm tra `python run_benchmark.py --help` và đối chiếu kết quả chạy 3 chế độ `HDFS_v2` trên 2 tệp đầu (`1,032 GiB`, `4.530.994` dòng).
+- **Commit/issue liên quan:** Không (thực hiện cục bộ, sau commit `e030948`).
 
 ---
 

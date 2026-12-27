@@ -14,7 +14,6 @@ BUILD = ROOT / "build"
 DOT_EXE = BUILD / "dot_product.exe"
 SEQ_EXE = BUILD / "prog1_seq.exe"
 OMP_EXE = BUILD / "prog1_omp.exe"
-SHARD_EXE = BUILD / "prog1_omp_shard.exe"
 
 DATA_10 = ROOT / "data" / "benchmark" / "HDFS_10pct.log"
 DATA_50 = ROOT / "data" / "benchmark" / "HDFS_50pct.log"
@@ -64,6 +63,7 @@ def capture_env_info(runs: int, threads_list: list[int]) -> None:
         "python": platform.python_version(),
         "runs_per_config": runs,
         "threads_tested": threads_list,
+        "io_mode": "4 MB streaming fread",
         "cache_mode": "warm page cache (1 warmup run discarded per dataset)",
     }
     (RAW_DIR / "env_info.json").write_text(json.dumps(info, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -90,81 +90,51 @@ def run_bench_a1(runs: int, threads_list: list[int], quick: bool) -> None:
 def write_bench_runs(fp, cmd_base: list[str], runs: int, desc: str) -> None:
     for r in range(1, runs + 1):
         parts = run_line(cmd_base).split(",")
-        parts.insert(4, str(r))
+        parts.insert(3, str(r))
         fp.write(",".join(parts) + "\n")
         fp.flush()
     print(f"  {desc}")
 
 
 def run_bench_a2(runs: int, threads_list: list[int], quick: bool) -> None:
-    print("\n=== BENCHMARK A2 (HDFS LOG ANALYTICS) ===")
+    print("\n=== BENCHMARK A2 (HDFS LOG ANALYTICS - 4 MB STREAM) ===")
     datasets = [("10pct", DATA_10), ("50pct", DATA_50)]
     if not quick:
         datasets.append(("100pct", DATA_100))
 
     out_csv = RAW_DIR / "bench_a2.csv"
     with open(out_csv, "w", encoding="utf-8") as f:
-        f.write("dataset,method,io,threads,run,bytes,lines,unique_blocks,t_io_ms,t_compute_ms,t_merge_ms,t_topk_ms,t_total_ms\n")
+        f.write("dataset,method,threads,run,bytes,lines,unique_blocks,t_io_ms,t_compute_ms,t_merge_ms,t_topk_ms,t_total_ms\n")
         for label, log_path in datasets:
             if not log_path.exists():
                 print(f"  SKIP {label}: missing {log_path}")
                 continue
             print(f"\n  Dataset={label} (warmup...)")
-            run_line([str(SEQ_EXE), str(log_path), "--io", "mmap", "--k", "10", "--window", "3600", "--bench", "--label", label])
+            run_line([str(SEQ_EXE), str(log_path), "--k", "10", "--window", "3600", "--bench", "--label", label])
 
-            for io_mode in ("stream", "mmap"):
-                write_bench_runs(
-                    f,
-                    [str(SEQ_EXE), str(log_path), "--io", io_mode, "--k", "10", "--window", "3600", "--bench", "--label", label],
-                    runs,
-                    f"seq {io_mode}",
-                )
+            write_bench_runs(
+                f,
+                [str(SEQ_EXE), str(log_path), "--k", "10", "--window", "3600", "--bench", "--label", label],
+                runs,
+                "sequential",
+            )
 
             for method in ("static", "dynamic", "guided"):
                 for t in threads_list:
                     write_bench_runs(
                         f,
-                        [str(OMP_EXE), str(log_path), "--threads", str(t), "--method", method, "--io", "mmap",
+                        [str(OMP_EXE), str(log_path), "--threads", str(t), "--method", method,
                          "--chunk-mb", "4", "--k", "10", "--window", "3600", "--bench", "--label", label],
                         runs,
-                        f"{method} mmap t={t}",
+                        f"{method} t={t}",
                     )
-
-            for t in threads_list:
-                write_bench_runs(
-                    f,
-                    [str(OMP_EXE), str(log_path), "--threads", str(t), "--method", "static", "--io", "stream",
-                     "--chunk-mb", "4", "--k", "10", "--window", "3600", "--bench", "--label", label],
-                    runs,
-                    f"static stream t={t}",
-                )
-
-            for t in threads_list:
-                write_bench_runs(
-                    f,
-                    [str(SHARD_EXE), str(log_path), "--threads", str(t), "--io", "mmap",
-                     "--chunk-mb", "4", "--k", "10", "--window", "3600", "--bench", "--label", label],
-                    runs,
-                    f"sharded mmap t={t}",
-                )
-
-            if label == "100pct":
-                for t in threads_list:
-                    write_bench_runs(
-                        f,
-                        [str(SHARD_EXE), str(log_path), "--threads", str(t), "--io", "stream",
-                         "--chunk-mb", "4", "--k", "10", "--window", "3600", "--bench", "--label", label],
-                        runs,
-                        f"sharded stream t={t}",
-                    )
-
     print(f"Saved {out_csv}")
 
 
 def run_chunk_and_query_benches(runs: int) -> None:
     if not DATA_100.exists():
         return
-    print("\n=== CHUNK SENSITIVITY (100pct, t=6, mmap) ===")
+    print("\n=== CHUNK SENSITIVITY (100pct, t=6) ===")
     chunk_csv = STATS_DIR / "chunk_sensitivity.csv"
     with open(chunk_csv, "w", encoding="utf-8") as f:
         f.write("method,chunk_mb,run,t_io_ms,t_compute_ms,t_merge_ms,t_topk_ms,t_total_ms\n")
@@ -173,10 +143,10 @@ def run_chunk_and_query_benches(runs: int) -> None:
                 for r in range(1, runs + 1):
                     parts = run_line([
                         str(OMP_EXE), str(DATA_100), "--threads", "6", "--method", method,
-                        "--io", "mmap", "--chunk-mb", str(cm), "--k", "10", "--window", "3600",
+                        "--chunk-mb", str(cm), "--k", "10", "--window", "3600",
                         "--bench", "--label", "100pct",
                     ]).split(",")
-                    f.write(f"{method},{cm},{r},{parts[7]},{parts[8]},{parts[9]},{parts[10]},{parts[11]}\n")
+                    f.write(f"{method},{cm},{r},{parts[6]},{parts[7]},{parts[8]},{parts[9]},{parts[10]}\n")
                     f.flush()
                 print(f"  {method} chunk={cm}MB")
     print(f"Saved {chunk_csv}")
@@ -185,21 +155,16 @@ def run_chunk_and_query_benches(runs: int) -> None:
     q_csv = STATS_DIR / "query_bench.csv"
     q_args = ["--from", "081109 210000", "--to", "081110 000000", "--k", "10", "--window", "3600", "--bench", "--label", "query_3h"]
     with open(q_csv, "w", encoding="utf-8") as f:
-        f.write("method,io,threads,run,bytes,lines,unique_blocks,t_io_ms,t_compute_ms,t_merge_ms,t_topk_ms,t_total_ms\n")
-        configs = [
-            ("sequential", "stream", 1, [str(SEQ_EXE), str(DATA_100), "--io", "stream"] + q_args),
-            ("sequential", "mmap", 1, [str(SEQ_EXE), str(DATA_100), "--io", "mmap"] + q_args),
-            ("static", "stream", 6, [str(OMP_EXE), str(DATA_100), "--threads", "6", "--method", "static", "--io", "stream"] + q_args),
-            ("static", "mmap", 6, [str(OMP_EXE), str(DATA_100), "--threads", "6", "--method", "static", "--io", "mmap"] + q_args),
-            ("sharded", "stream", 6, [str(SHARD_EXE), str(DATA_100), "--threads", "6", "--io", "stream"] + q_args),
-            ("sharded", "mmap", 6, [str(SHARD_EXE), str(DATA_100), "--threads", "6", "--io", "mmap"] + q_args),
-        ]
-        for method, io_mode, t, cmd in configs:
+        f.write("method,threads,run,bytes,lines,unique_blocks,t_io_ms,t_compute_ms,t_merge_ms,t_topk_ms,t_total_ms\n")
+        for method, t, cmd in (
+            ("sequential", 1, [str(SEQ_EXE), str(DATA_100)] + q_args),
+            ("static", 6, [str(OMP_EXE), str(DATA_100), "--threads", "6", "--method", "static"] + q_args),
+        ):
             for r in range(1, runs + 1):
                 parts = run_line(cmd).split(",")
-                f.write(f"{method},{io_mode},{t},{r},{parts[4]},{parts[5]},{parts[6]},{parts[7]},{parts[8]},{parts[9]},{parts[10]},{parts[11]}\n")
+                f.write(f"{method},{t},{r},{parts[3]},{parts[4]},{parts[5]},{parts[6]},{parts[7]},{parts[8]},{parts[9]},{parts[10]}\n")
                 f.flush()
-            print(f"  {method} {io_mode} t={t}")
+            print(f"  {method} t={t}")
     print(f"Saved {q_csv}")
 
 
@@ -209,11 +174,11 @@ def export_reference_results(quick: bool) -> None:
         return
     print("\n=== EXPORT SUMMARY CSVS ===")
     subprocess.run([
-        str(SEQ_EXE), str(target), "--io", "mmap", "--k", "10", "--window", "3600",
+        str(SEQ_EXE), str(target), "--k", "10", "--window", "3600",
         "--out-dir", str(STATS_DIR / "full_result"),
     ], check=True)
     subprocess.run([
-        str(SEQ_EXE), str(target), "--io", "mmap", "--k", "10", "--window", "3600",
+        str(SEQ_EXE), str(target), "--k", "10", "--window", "3600",
         "--from", "081109 210000", "--to", "081110 000000",
         "--out-dir", str(STATS_DIR / "query_3h_result"),
     ], check=True)

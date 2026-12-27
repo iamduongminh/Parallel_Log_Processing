@@ -27,7 +27,6 @@ OUTPUT_FILES = [
 ]
 
 METHODS = ["static", "dynamic", "guided"]
-IO_MODES = ["stream", "mmap"]
 
 
 def run_cmd(cmd: list[str]) -> str:
@@ -71,41 +70,35 @@ def test_a2_dataset(
 ) -> tuple[dict[str, int], dict[str, str], str]:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        ref_dir = tmp_path / "seq_stream"
+        ref_dir = tmp_path / "seq"
         common = [str(log_path), "--k", "10", "--window", "3600"]
         if from_ts and to_ts:
             common += ["--from", from_ts, "--to", to_ts]
 
-        seq_cmd = [str(SEQ_EXE)] + common + ["--io", "stream", "--out-dir", str(ref_dir)]
+        seq_cmd = [str(SEQ_EXE)] + common + ["--out-dir", str(ref_dir)]
         if write_matrix:
             seq_cmd.append("--write-matrix")
         out_seq = run_cmd(seq_cmd)
-        print(f"  [seq stream] {out_seq.strip().splitlines()[-2]}")
-
-        mmap_dir = tmp_path / "seq_mmap"
-        run_cmd([str(SEQ_EXE)] + common + ["--io", "mmap", "--out-dir", str(mmap_dir)])
-        compare_dirs(ref_dir, mmap_dir, f"{tag} | seq mmap")
+        print(f"  [seq] {out_seq.strip().splitlines()[-2]}")
 
         for method in METHODS:
-            for io_mode in IO_MODES:
-                for t in threads_list:
-                    out_dir = tmp_path / f"{method}_{io_mode}_t{t}"
-                    run_cmd(
-                        [str(OMP_EXE)] + common
-                        + ["--threads", str(t), "--method", method, "--io", io_mode, "--out-dir", str(out_dir)]
-                    )
-                    compare_dirs(ref_dir, out_dir, f"{tag} | {method} | {io_mode} | t={t}")
-        print(f"  [omp] static/dynamic/guided x stream/mmap x {threads_list} OK")
-
-        for io_mode in IO_MODES:
             for t in threads_list:
-                out_dir = tmp_path / f"shard_{io_mode}_t{t}"
+                out_dir = tmp_path / f"{method}_t{t}"
                 run_cmd(
-                    [str(SHARD_EXE)] + common
-                    + ["--threads", str(t), "--io", io_mode, "--out-dir", str(out_dir)]
+                    [str(OMP_EXE)] + common
+                    + ["--threads", str(t), "--method", method, "--out-dir", str(out_dir)]
                 )
-                compare_dirs(ref_dir, out_dir, f"{tag} | shard | {io_mode} | t={t}")
-        print(f"  [shard] stream/mmap x {threads_list} OK")
+                compare_dirs(ref_dir, out_dir, f"{tag} | {method} | t={t}")
+        print(f"  [omp] static/dynamic/guided x {threads_list} OK")
+
+        for t in threads_list:
+            out_dir = tmp_path / f"shard_t{t}"
+            run_cmd(
+                [str(SHARD_EXE)] + common
+                + ["--threads", str(t), "--out-dir", str(out_dir)]
+            )
+            compare_dirs(ref_dir, out_dir, f"{tag} | shard | t={t}")
+        print(f"  [shard] {threads_list} OK")
 
         if from_ts is None and to_ts is None:
             win_csv = tmp_path / "prog2.csv"

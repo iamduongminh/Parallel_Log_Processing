@@ -14,11 +14,8 @@
 #include <direct.h>
 #include <windows.h>
 #else
-#include <fcntl.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
-#include <unistd.h>
 #endif
 
 #define LINE_TAIL_GUARD 65536
@@ -128,80 +125,6 @@ static inline int make_dir_p(const char *path) {
     if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
 #endif
     return 0;
-}
-
-typedef struct {
-    const char *data;
-    int64_t size;
-#ifdef _WIN32
-    HANDLE hFile;
-    HANDLE hMap;
-#else
-    int fd;
-#endif
-} MappedFile;
-
-static inline int mmap_open(const char *path, MappedFile *mf) {
-    memset(mf, 0, sizeof(*mf));
-#ifdef _WIN32
-    mf->hFile = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
-                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (mf->hFile == INVALID_HANDLE_VALUE) return -1;
-    LARGE_INTEGER li;
-    if (!GetFileSizeEx(mf->hFile, &li)) {
-        CloseHandle(mf->hFile);
-        mf->hFile = INVALID_HANDLE_VALUE;
-        return -1;
-    }
-    mf->size = (int64_t)li.QuadPart;
-    if (mf->size == 0) return 0;
-    mf->hMap = CreateFileMappingA(mf->hFile, NULL, PAGE_READONLY, 0, 0, NULL);
-    if (!mf->hMap) {
-        CloseHandle(mf->hFile);
-        mf->hFile = INVALID_HANDLE_VALUE;
-        return -1;
-    }
-    mf->data = (const char *)MapViewOfFile(mf->hMap, FILE_MAP_READ, 0, 0, 0);
-    if (!mf->data) {
-        CloseHandle(mf->hMap);
-        CloseHandle(mf->hFile);
-        mf->hMap = NULL;
-        mf->hFile = INVALID_HANDLE_VALUE;
-        return -1;
-    }
-    return 0;
-#else
-    mf->fd = open(path, O_RDONLY);
-    if (mf->fd < 0) return -1;
-    struct stat st;
-    if (fstat(mf->fd, &st) != 0) {
-        close(mf->fd);
-        mf->fd = -1;
-        return -1;
-    }
-    mf->size = (int64_t)st.st_size;
-    if (mf->size == 0) return 0;
-    void *ptr = mmap(NULL, (size_t)mf->size, PROT_READ, MAP_PRIVATE, mf->fd, 0);
-    if (ptr == MAP_FAILED) {
-        close(mf->fd);
-        mf->fd = -1;
-        return -1;
-    }
-    mf->data = (const char *)ptr;
-    return 0;
-#endif
-}
-
-static inline void mmap_close(MappedFile *mf) {
-#ifdef _WIN32
-    if (mf->data) UnmapViewOfFile(mf->data);
-    if (mf->hMap) CloseHandle(mf->hMap);
-    if (mf->hFile && mf->hFile != INVALID_HANDLE_VALUE) CloseHandle(mf->hFile);
-#else
-    if (mf->data && mf->size > 0) munmap((void *)mf->data, (size_t)mf->size);
-    if (mf->fd >= 0) close(mf->fd);
-#endif
-    memset(mf, 0, sizeof(*mf));
 }
 
 static inline int contains_n(const char *hay, size_t hay_len, const char *needle) {
