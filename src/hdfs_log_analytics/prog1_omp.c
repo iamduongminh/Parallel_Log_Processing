@@ -202,12 +202,28 @@ int main(int argc, char **argv) {
     double t_par = now_sec() - t_par0;
 
     double t_m0 = now_sec();
-    BlockMap global_bmap;
-    WinMap global_wmap;
-    if (block_map_init(&global_bmap, 65536) != 0 || win_map_init(&global_wmap, 128) != 0) {
-        fprintf(stderr, "Global map init failed\n");
+    size_t total_est = 0;
+    for (int t = 0; t < num_threads; ++t) total_est += local_bmaps[t].size;
+    size_t target_cap = 65536;
+    while (target_cap * 7 < (total_est + 1) * 10 && target_cap < (1ULL << 20)) {
+        target_cap <<= 1;
+    }
+
+    BlockMap global_bmap = local_bmaps[0];
+    local_bmaps[0].entries = NULL;
+    local_bmaps[0].capacity = 0;
+    local_bmaps[0].size = 0;
+
+    WinMap global_wmap = local_wmaps[0];
+    local_wmaps[0].entries = NULL;
+    local_wmaps[0].capacity = 0;
+    local_wmaps[0].size = 0;
+
+    if (num_threads > 1 && block_map_reserve(&global_bmap, target_cap) != 0) {
+        fprintf(stderr, "Global map reserve failed\n");
         return 1;
     }
+
     uint64_t event_cnt[EVENT_COUNT] = {0};
     uint64_t level_cnt[NUM_LEVELS] = {0};
     uint64_t comp_cnt[NUM_COMPS] = {0};
@@ -215,15 +231,17 @@ int main(int argc, char **argv) {
     double max_io = 0.0;
 
     for (int t = 0; t < num_threads; ++t) {
-        block_map_merge(&global_bmap, &local_bmaps[t]);
-        win_map_merge(&global_wmap, &local_wmaps[t]);
+        if (t > 0) {
+            block_map_merge(&global_bmap, &local_bmaps[t]);
+            win_map_merge(&global_wmap, &local_wmaps[t]);
+            block_map_free(&local_bmaps[t]);
+            win_map_free(&local_wmaps[t]);
+        }
         for (int e = 0; e < EVENT_COUNT; ++e) event_cnt[e] += local_ev[t][e];
         for (int i = 0; i < NUM_LEVELS; ++i) level_cnt[i] += local_lvl[t][i];
         for (int i = 0; i < NUM_COMPS; ++i) comp_cnt[i] += local_cmp[t][i];
         total_lines += local_lines[t];
         if (local_io[t] > max_io) max_io = local_io[t];
-        block_map_free(&local_bmaps[t]);
-        win_map_free(&local_wmaps[t]);
     }
     free(local_bmaps);
     free(local_wmaps);
