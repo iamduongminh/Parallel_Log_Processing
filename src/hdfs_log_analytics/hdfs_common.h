@@ -502,6 +502,25 @@ static inline int block_map_grow(BlockMap *m) {
     return 0;
 }
 
+static inline int block_map_reserve(BlockMap *m, size_t min_cap) {
+    size_t new_cap = 64;
+    while (new_cap < min_cap) new_cap <<= 1;
+    if (new_cap <= m->capacity) return 0;
+    BlockEntry *ne = (BlockEntry *)calloc(new_cap, sizeof(BlockEntry));
+    if (!ne) return -1;
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < m->capacity; ++i) {
+        if (!m->entries[i].used) continue;
+        size_t idx = (size_t)hash_i64(m->entries[i].blk_id) & mask;
+        while (ne[idx].used) idx = (idx + 1) & mask;
+        ne[idx] = m->entries[i];
+    }
+    free(m->entries);
+    m->entries = ne;
+    m->capacity = new_cap;
+    return 0;
+}
+
 static inline int block_map_add(BlockMap *m, int64_t blk_id, EventId ev) {
     if (ev < E1 || ev > E29) return 0;
     if ((m->size + 1) * 10 >= m->capacity * 7) {
