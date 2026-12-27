@@ -1,0 +1,19 @@
+{
+  "timestamp": "2026-12-27T20:41:33",
+  "os": "Windows-11-10.0.26300-SP0",
+  "cpu_model": "AMD Ryzen 5 5600H with Radeon Graphics",
+  "logical_processors": 12,
+  "ram_gb": 14.9,
+  "compiler": "gcc (MinGW-W64 x86_64-ucrt-posix-seh, built by Brecht Sanders, r3) 16.2.0",
+  "compile_flags": "-O2 -std=gnu11 -fopenmp -Wall -Wextra",
+  "python": "3.12.10",
+  "runs_per_config": 5,
+  "threads_tested": [
+    1,
+    2,
+    4,
+    6,
+    12
+  ],
+  "cache_mode": "warm page cache (1 warmup run discarded per dataset)"
+}

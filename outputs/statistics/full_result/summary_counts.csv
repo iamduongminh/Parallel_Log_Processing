@@ -1,0 +1,15 @@
+Category,Key,Count
+Level,INFO,10812836
+Level,WARN,362793
+Level,ERROR,0
+Level,OTHER,0
+Component,dfs.FSNamesystem,3700245
+Component,dfs.DataNode$PacketResponder,3413350
+Component,dfs.DataNode$DataXceiver,2518678
+Component,dfs.FSDataset,1407597
+Component,dfs.DataBlockScanner,120046
+Component,dfs.DataNode,7002
+Component,dfs.DataNode$DataTransfer,6946
+Component,dfs.DataNode$BlockReceiver,1718
+Component,dfs.PendingReplicationBlocks$PendingReplicationMonitor,47
+Component,OTHER,0
