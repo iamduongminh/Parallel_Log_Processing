@@ -1,4 +1,4 @@
-# CÔNG KHAI SỬ DỤNG AI (`AI_USAGE.md`)
+# CÔNG KHAI SỬ DỤNG AI
 
 **Học phần:** Tính toán song song (MI4364) -- Học kỳ 2026.1  
 **Đề tài:** Phân tích và thống kê log hệ thống HDFS bằng OpenMP  
