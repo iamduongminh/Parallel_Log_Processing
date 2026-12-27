@@ -233,6 +233,142 @@ def plot_log_insights() -> None:
     print("Exported a2_log_insights.png")
 
 
+def plot_scaling_by_size() -> None:
+    sum_path = STATS_DIR / "summary_a2.csv"
+    raw_path = RAW_DIR / "bench_a2.csv"
+    if not sum_path.exists() or not raw_path.exists():
+        return
+    summary = pd.read_csv(sum_path)
+    raw = pd.read_csv(raw_path)
+    bytes_map = raw.groupby("dataset")["bytes"].first().to_dict()
+
+    order = [d for d in ("10pct", "50pct", "100pct") if d in summary["dataset"].unique()]
+    if not order:
+        return
+    colors = {"10pct": "#72B7B2", "50pct": "#F58518", "100pct": "#4C78A8"}
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.6))
+    threads_all = sorted(summary[summary["method"] != "sequential"]["threads"].unique())
+    ax1.plot(threads_all, threads_all, "k--", alpha=0.45, label="Ideal (Sp = p)")
+
+    for ds in order:
+        col = colors.get(ds, "#333333")
+        ds_bytes = bytes_map.get(ds, 0)
+        for method, io_mode, ls, mk, tag in (
+            ("static", "stream", "-", "o", "static stream"),
+            ("sharded", "mmap", "--", "s", "sharded mmap"),
+        ):
+            sub = summary[
+                (summary["dataset"] == ds) & (summary["method"] == method) & (summary["io"] == io_mode)
+            ].sort_values("threads")
+            if sub.empty:
+                continue
+            tp_mbs = ds_bytes / (sub["median_total_ms"] / 1000.0) / (1024 * 1024)
+            lbl = f"{ds} - {tag}"
+            ax1.plot(sub["threads"], sub["speedup_total"], linestyle=ls, marker=mk, linewidth=1.8, color=col, label=lbl)
+            ax2.plot(sub["threads"], tp_mbs, linestyle=ls, marker=mk, linewidth=1.8, color=col, label=lbl)
+
+    ax1.set_title("A2 Scaling by Dataset Size - Speedup")
+    ax1.set_xlabel("Threads")
+    ax1.set_ylabel("Speedup (matching seq / Tp)")
+    ax1.set_xticks(threads_all)
+    ax1.legend(fontsize=7.5)
+
+    ax2.set_title("A2 Scaling by Dataset Size - Throughput")
+    ax2.set_xlabel("Threads")
+    ax2.set_ylabel("Throughput (MiB/s)")
+    ax2.set_xticks(threads_all)
+    ax2.legend(fontsize=7.5)
+
+    fig.tight_layout()
+    fig.savefig(FIG_DIR / "a2_scaling_by_size.png")
+    plt.close(fig)
+    print("Exported a2_scaling_by_size.png")
+
+
+def plot_io_sharded_query() -> None:
+    sum_path = STATS_DIR / "summary_a2.csv"
+    q_path = STATS_DIR / "query_bench.csv"
+    if not sum_path.exists() or not q_path.exists():
+        return
+    summary = pd.read_csv(sum_path)
+    qdf = pd.read_csv(q_path)
+
+    rows = []
+    for method, io_mode, lbl in (
+        ("static", "stream", "static\nstream"),
+        ("static", "mmap", "static\nmmap"),
+        ("sharded", "stream", "sharded\nstream"),
+        ("sharded", "mmap", "sharded\nmmap"),
+    ):
+        r = summary[
+            (summary["dataset"] == "100pct") & (summary["method"] == method)
+            & (summary["io"] == io_mode) & (summary["threads"] == 12)
+        ]
+        if not r.empty:
+            d = r.iloc[0].to_dict()
+            d["label"] = lbl
+            rows.append(d)
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.6))
+    if rows:
+        bd = pd.DataFrame(rows)
+        x = np.arange(len(bd))
+        b1 = bd["t_io_ms"].values
+        b2 = bd["t_compute_ms"].values
+        b3 = bd["t_merge_ms"].values
+        b4 = bd["t_topk_ms"].values
+        b5 = np.maximum(0.0, bd["median_total_ms"].values - (b1 + b2 + b3 + b4))
+        ax1.bar(x, b1, label="I/O", color="#4C78A8")
+        ax1.bar(x, b2, bottom=b1, label="Compute (+flush)", color="#F58518")
+        ax1.bar(x, b3, bottom=b1 + b2, label="Merge", color="#E45756")
+        ax1.bar(x, b4, bottom=b1 + b2 + b3, label="Rollup / Top-k", color="#72B7B2")
+        ax1.bar(x, b5, bottom=b1 + b2 + b3 + b4, label="Other (unmap/free)", color="#BAB0AC")
+        ymax = bd["median_total_ms"].max()
+        for i, tot in enumerate(bd["median_total_ms"].values):
+            ax1.text(i, tot + ymax * 0.018, f"{tot:.0f} ms", ha="center", va="bottom", fontsize=8.5)
+        ax1.set_ylim(0, ymax * 1.28)
+        ax1.set_xticks(x)
+        ax1.set_xticklabels(bd["label"], fontsize=8.5)
+        ax1.set_ylabel("Median time (ms)")
+        ax1.set_title("100pct (12t): stream vs mmap & LocalMap vs Sharded")
+        ax1.legend(fontsize=7.3, ncol=3, loc="upper left")
+
+    qmed = qdf.groupby(["method", "io", "threads"])["t_total_ms"].median().reset_index()
+    q_order = [
+        ("sequential", "stream", 1, "seq\nstream\n(1t)"),
+        ("sequential", "mmap", 1, "seq\nmmap\n(1t)"),
+        ("static", "stream", 6, "static\nstream\n(6t)"),
+        ("static", "mmap", 6, "static\nmmap\n(6t)"),
+        ("sharded", "stream", 6, "sharded\nstream\n(6t)"),
+        ("sharded", "mmap", 6, "sharded\nmmap\n(6t)"),
+    ]
+    q_vals, q_labels, q_cols = [], [], []
+    col_map = {"sequential": "#8C8C8C", "static": "#4C78A8", "sharded": "#E45756"}
+    for method, io_mode, t, lbl in q_order:
+        r = qmed[(qmed["method"] == method) & (qmed["io"] == io_mode) & (qmed["threads"] == t)]
+        if not r.empty:
+            q_vals.append(float(r["t_total_ms"].iloc[0]))
+            q_labels.append(lbl)
+            q_cols.append(col_map.get(method, "#4C78A8"))
+    if q_vals:
+        xq = np.arange(len(q_vals))
+        ax2.bar(xq, q_vals, color=q_cols, width=0.62)
+        qmax = max(q_vals)
+        for i, v in enumerate(q_vals):
+            ax2.text(i, v + qmax * 0.02, f"{v:.1f}", ha="center", va="bottom", fontsize=8.5)
+        ax2.set_ylim(0, qmax * 1.15)
+        ax2.set_xticks(xq)
+        ax2.set_xticklabels(q_labels, fontsize=8)
+        ax2.set_ylabel("Median total time (ms)")
+        ax2.set_title("3h Binary Search Query (690,750 lines, 6.15% file)")
+
+    fig.tight_layout()
+    fig.savefig(FIG_DIR / "a2_io_sharded_query.png")
+    plt.close(fig)
+    print("Exported a2_io_sharded_query.png")
+
+
 def main() -> None:
     STATS_DIR.mkdir(parents=True, exist_ok=True)
     FIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -240,6 +376,8 @@ def main() -> None:
     summarize_and_plot_a2()
     plot_chunk_sensitivity()
     plot_log_insights()
+    plot_scaling_by_size()
+    plot_io_sharded_query()
     print("PLOT COMPLETE")
 
 
